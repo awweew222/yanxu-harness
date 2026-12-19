@@ -675,7 +675,7 @@ async function activate(doc,version=0,page=3) {
   results=[]
   searchTerm=''
   literatureStatus=''
-  kbSelected=''
+  clearImaView()
   source='Crossref'
   remember()
   $('#prompt').value=''
@@ -982,9 +982,10 @@ function sameRef(a,b){
 function refList(list,library=false){
   return list.map((r,i)=>{
     const taken=p.refs.some(x=>sameRef(x,r))
+    const pickWeb=pickingForPages&&!library&&r.src==='ima'
     const link=r.doi?`<a href="https://doi.org/${esc(encodeURI(r.doi))}" rel="noreferrer" target="_blank">${esc(r.doi)}</a>`:''
     const meta=[r.author,r.journal,r.year,r.src].filter(Boolean).join(' · ')
-    return `<div class="item"><div class="row"><div class="grow"><h3>${esc(r.title)}</h3><div class="sub">${esc(meta)}</div><div class="caption">${link}</div></div>${library?btn('cite'+i,'引用','quote','small')+iconbtn('deleteRef'+i,'trash-2','移除文献'):btn('ref'+i,taken?'已收录':'加入文献库',taken?'check':'plus','small')}</div>${r.note?'<p class="sub">'+esc(r.note.slice(0,240))+'</p>':''}</div>`
+    return `<div class="item"><div class="row"><div class="grow"><h3>${esc(r.title)}</h3><div class="sub">${esc(meta)}</div><div class="caption">${link}</div></div>${pickWeb?btn('sendIma'+i,'带回网页版','arrow-up-right','primary small'):library?btn('cite'+i,'引用','quote','small')+iconbtn('deleteRef'+i,'trash-2','移除文献'):btn('ref'+i,taken?'已收录':'加入文献库',taken?'check':'plus','small')}</div>${r.note?'<p class="sub">'+esc(r.note.slice(0,240))+'</p>':''}</div>`
   }).join('')
 }
 function libraryPage(){
@@ -997,12 +998,13 @@ function topicsPage(){
     <div class="tabs">${['Crossref','ima 知识库','上传文献'].map((t,i)=>btn('source'+i,t,'',source===t?'selected':'')).join('')}</div>
     ${source==='上传文献'?info('支持 TXT、RIS、BibTeX、DOCX 和 PDF。导入题录后可校订，PDF 以文件名作为初始标题。')+btn('addref','选择文献文件','upload')+btn('manual','手动录入','','link'):
       `<div class="row">${input('query',searchTerm||p.name,'输入主题、作者或 DOI')}${btn('search','检索文献','search','primary')}</div>
-      <div class="wrap" style="margin-top:12px">${source==='Crossref'?select('year',['全部年份',...Array.from({length:40},(_,i)=>String(new Date().getFullYear()-i))],filterYear,'compact')+select('pubtype',['期刊论文','全部类型','会议论文','图书','学位论文'],pubType,'compact'):btn('config',config.ima?'管理知识库连接':'连接 ima 知识库','settings-2','link')}</div>
-      <div id="searchresults">${literatureStatus?'<p class="sub">'+esc(literatureStatus)+'</p>':''}${refList(results)}</div>`}
+      <div class="wrap" style="margin-top:12px">${source==='Crossref'?select('year',['全部年份',...Array.from({length:40},(_,i)=>String(new Date().getFullYear()-i))],filterYear,'compact')+select('pubtype',['期刊论文','全部类型','会议论文','图书','学位论文'],pubType,'compact'):imaControls()}</div>
+      <div id="searchresults">${literatureStatus?'<p class="sub">'+esc(literatureStatus)+'</p>':''}${refList(results)}${source==='ima 知识库'&&resultCursor?right(btn('moreIma','加载更多','chevron-down','small')):''}</div>`}
     </div>${p.refs.length?'<div class="card"><h2>项目文献</h2>'+refList(p.refs.slice(0,3),true)+'</div>':''}`
 }
 function resetSearch(){
   abortSearch?.abort()
+  resultCursor=''
   results=[]
   literatureStatus=''
 }
@@ -1011,7 +1013,9 @@ async function search(query){
   searchTerm=query||val('query')
   if(!searchTerm) throw Error('请填写检索内容')
   const ima=source==='ima 知识库'
-  if(ima&&!config.ima) return act('config')
+  if(ima&&!hosted) return openImaPicker()
+  if(ima&&!config.ima) return localImaSetup()
+  if(ima&&!kbSelected&&!config.kb) return listBases()
   filterYear=val('year')||'全部年份'
   pubType=val('pubtype')||'期刊论文'
   const filters=[]
@@ -1025,15 +1029,11 @@ async function search(query){
   show(0,true)
   try{
     if(ima){
-      const kb=kbSelected||config.kb
-      const data=await api('ima',{q:kb?searchTerm:'',kb},signal)
-      if(!kb && data.bases?.length) {
-        bases=data.bases
-        literatureStatus='请选择知识库'
-        popup('选择 ima 知识库',bases.map((item,i)=>option('kb'+i,'library',item.name||item.knowledge_base_name)).join(''))
-        return
-      }
-      results=data.items||[]
+      lastImaQuery=searchTerm
+      const data=await api('ima',{q:searchTerm,kb:kbSelected||config.kb},signal)
+      if(signal.aborted)return
+      results=data.items
+      resultCursor=data.cursor||''
     }else{
       const params={q:searchTerm,filter:filters.join(',')}
       let data
@@ -1628,15 +1628,211 @@ async function sendMessage(text){
   }
 }
 function configDialog(){
-  let html=info(hosted?'项目和连接信息保存在本机 SQLite 数据库。选择云端模型时，将发送对话、论文片段、题录及统计摘要。':'当前使用浏览器本地数据库。双击完整版的 start.cmd 后，可在此连接 ima 与 DeepSeek。')
-  if(hosted){
-    html+=`<h3>DeepSeek · ${config.deep?'已配置':'待配置'}</h3>${field('API Key',input('deepkey','','留空保留当前密钥','password'))}
-      <h3>腾讯 ima · ${config.ima?'已配置':'待配置'}</h3>${field('Client ID',input('imaid','','填入 ima 开放平台 Client ID','password'))}
-      ${field('API Key',input('imakey','','填入 ima API Key','password'))}${field('知识库 ID',input('kbId',config.kb,'可选，直接检索指定知识库'))}
-      <div class="caption">凭据仅保存在此电脑的 private 文件夹中。对外分享请使用导出文件或原始发行包。</div>
-      ${right(btn('clearConfig','清除本机凭据')+btn('saveConfig','保存连接','save','primary'))}`
-  }else html+=option('model','cpu','本地助手','支持统计计算、图表、题录检索和写作模板')
+  if(!hosted){
+    const local=pagesOrigin?pickerHelp():btn('imaSetup','打开本机设置','external-link')
+    popup('连接设置','<h3>腾讯 ima 知识库</h3>'+local+'<hr>'+option('model','cpu','本地助手','统计计算、写作模板与题录检索'))
+    return
+  }
+  let html=imaCredentials()+'<hr>'
+  html+=`<div class="bar"><h3>DeepSeek · ${config.deep?'已配置':'待配置'}</h3><div class="grow"></div><a target="_blank" rel="noreferrer" href="https://platform.deepseek.com/api_keys">获取 API Key ↗</a></div>${field('API Key',input('deepkey','','留空保留当前密钥','password'))}
+      <div class="row">${btn('testDeep','验证 DeepSeek','plug','small')}<span role="status" id="deepStatus" class="sub"></span></div><hr>
+    <div class="caption">连接信息保存在本机。使用云端模型时，将发送对话、论文片段、题录及统计摘要。</div>
+    ${right(btn('clearConfig','清除本机凭据')+btn('saveConfig','保存连接','save','primary'))}`
   popup('连接设置',html)
+  bindImaFields()
+}
+
+const imaHome='https://ima.qq.com/agent-interface'
+const yanxuPublic='https://awweew222.github.io'
+const yanxuLocal='http://127.0.0.1:8736'
+const pagesOrigin=location.origin===yanxuPublic && location.pathname.startsWith('/yanxu-harness/')
+const pickingForPages=hosted && location.hash==='#ima-picker' && !!window.opener
+let pickerWindow, pickerProject, pickerRequest, pickerTimer, pickerQuery
+let kbName='', baseCursor='', resultCursor='', lastImaQuery='', baseController
+
+function imaCredentials(){
+  return `<div class="bar"><h3>腾讯 ima · ${config.ima?'已配置':'待连接'}</h3><div class="grow"></div>
+    <a href="${imaHome}" target="_blank" rel="noreferrer">获取 ima 凭据 ↗</a></div>
+    <p class="sub" style="margin-bottom:14px">在腾讯页面点击“获取 API Key”，将 Client ID 和 API Key 分别填入下方。也可将包含两个字段的文本粘贴到任一输入框。</p>
+    ${field('Client ID',input('imaid','',config.ima?'已保存，留空沿用':'粘贴 Client ID','password'))}
+    ${field('API Key',input('imakey','',config.ima?'已保存，留空沿用':'粘贴 API Key','password'))}
+    <div role="status" id="imaStatus" class="sub"></div>
+    <div class="wrap">${btn('connectIma',config.ima?'验证并打开知识库':'验证并连接','plug','primary')}${config.ima?btn('disconnectIma','断开 ima','unlink','link'):''}</div>`
+}
+function bindImaFields(){
+  for(const control of [$('#imaid'),$('#imakey')]){
+    control?.addEventListener('paste',event=>{
+      const raw=event.clipboardData?.getData('text')||''
+      const id=raw.match(/(?:ima[_-]openapi[_-])?client[\s_-]*id["']?\s*[:：=]\s*["']?([^'"\s,，;；}]+)/i)
+      const key=raw.match(/(?:ima[_-]openapi[_-])?api[\s_-]*key["']?\s*[:：=]\s*["']?([^'"\s,，;；}]+)/i)
+      if(!id||!key) return
+      event.preventDefault()
+      $('#imaid').value=id[1]
+      $('#imakey').value=key[1]
+      $('#imaStatus').textContent='已识别两个字段，点击验证并连接。'
+    })
+  }
+}
+function localImaSetup(){
+  if(!hosted) return openImaPicker()
+  popup('连接 ima 知识库',imaCredentials()+'<p class="note">通过腾讯接口验证后，凭据将保存在这台电脑。检索时可直接选择知识库。</p>')
+  bindImaFields()
+}
+function clearImaView(){
+  baseController?.abort()
+  resetSearch()
+  kbSelected=''
+  kbName=''
+  bases=[]
+  baseCursor=''
+  resultCursor=''
+}
+async function connectIma(){
+  const label=$('#imaStatus')
+  const control=$('[data-act="connectIma"]')
+  if(!label||control.disabled) return
+  const values={IMA_KB_ID:''}
+  if(val('imaid')) values.IMA_OPENAPI_CLIENTID=val('imaid')
+  if(val('imakey')) values.IMA_OPENAPI_APIKEY=val('imakey')
+  label.textContent='正在验证并读取知识库…'
+  control.disabled=true
+  try{
+    const response=await api('ima/connect',values)
+    config={...config,ima:true,kb:''}
+    if(!label.isConnected) return
+    clearImaView()
+    source='ima 知识库'
+    close()
+    show(0)
+    displayBases(response,false)
+  }catch(e){
+    label.textContent=e.message
+    label.style.color='#a33345'
+  }finally{control.disabled=false}
+}
+async function disconnectIma(){
+  config=await api('config',{IMA_OPENAPI_CLIENTID:'',IMA_OPENAPI_APIKEY:'',IMA_KB_ID:''})
+  clearImaView()
+  close()
+  show(where,true)
+  toast(config.ima?'环境变量仍提供 ima 凭据':'已清除本机保存的 ima 凭据')
+}
+function displayBases(data,append){
+  bases=append?[...bases,...data.bases]:data.bases
+  baseCursor=data.cursor||''
+  const list=bases.map((item,i)=>option('kb'+i,'library',item.name,item.id===kbSelected?'当前知识库':'')).join('')
+  const emptyText=info('账号验证通过，当前没有可访问的知识库。请在 ima 创建或加入知识库，再刷新列表。')
+  popup('选择 ima 知识库',`<div class="bar"><span class="tag green">${ico('circle-check')}已连接</span><div class="grow"></div>${btn('imaSetup','连接设置','settings-2','link')}</div>${list||emptyText}${baseCursor?btn('moreBases','加载更多知识库','chevron-down','small'):''}${right(btn('imaBases','刷新列表','refresh-cw','small'))}`)
+}
+async function listBases(append=false){
+  if(!hosted) return openImaPicker()
+  if(!config.ima) return localImaSetup()
+  baseController?.abort()
+  const controller=baseController=new AbortController()
+  popup('选择 ima 知识库','<p class="sub">正在读取知识库…</p>')
+  const marker=dialog.querySelector('.inner')
+  try{
+    const data=await api('ima',{kb:'',q:'',cursor:append?baseCursor:''},controller.signal)
+    if(!marker.isConnected||!dialog.open) return
+    displayBases(data,append)
+  }catch(e){
+    if(controller.signal.aborted||!marker.isConnected||!dialog.open) return
+    popup('读取知识库失败',info(e.message)+right(btn('imaSetup','连接设置')+btn('imaBases','重试','refresh-cw','primary')))
+  }
+}
+function imaControls(){
+  if(!hosted) return `<span class="caption">使用本机服务检索，选择后将标题和摘要带回项目。</span>${btn('imaSetup','配置 ima','settings-2','link')}`
+  if(!config.ima) return btn('imaSetup','连接 ima 知识库','plug','link')
+  const label=kbName||((kbSelected||config.kb)?'已指定知识库':'选择知识库')
+  return `<span class="tag green">已配置</span>${btn('imaBases',label,'library','small')}${btn('imaSetup','连接设置','settings-2','link')}`
+}
+async function moreIma(){
+  if(!resultCursor) return
+  const current=abortSearch
+  const button=$('[data-act="moreIma"]')
+  button.disabled=true
+  try{
+    const data=await api('ima',{kb:kbSelected||config.kb,q:lastImaQuery,cursor:resultCursor},current.signal)
+    if(current!==abortSearch||current.signal.aborted) return
+    results.push(...data.items)
+    resultCursor=data.cursor||''
+    literatureStatus='已加载 '+results.length+' 条文献'
+    if(where===0)show(0,true)
+  }catch(e){if(!current.signal.aborted)toast(e.message)}
+  finally{button.disabled=false}
+}
+function initImaPage(){
+  if(!hosted&&location.hash==='#ima'){
+    source='ima 知识库'
+    show(0)
+    return
+  }
+  if(!hosted) return
+  if(location.hash==='#connect')return configDialog()
+  if(!['#ima','#ima-picker'].includes(location.hash))return
+  source='ima 知识库'
+  if(pickingForPages){
+    window.opener.postMessage({type:'yanxu-picker-ready'},yanxuPublic)
+  }
+  show(0)
+  if(config.ima)listBases()
+  else localImaSetup()
+}
+function pickerHelp(){
+  return `<p class="sub">先在本机启动研序完整版，打开检索窗口并完成一次 ima 验证。选择文献后，标题和检索摘要将返回当前项目。</p>
+    <div class="right"><a class="link" href="${yanxuLocal}/#ima" rel="noreferrer" target="_blank">本机设置 ↗</a>${btn('imaWindow','打开本机检索','external-link','primary')}</div>`
+}
+function openImaPicker(){
+  if(hosted) return localImaSetup()
+  if(!pagesOrigin){
+    popup('在本机使用 ima',info('启动完整版后，可直接在本机工作台检索知识库。')+`<a href="${yanxuLocal}/#ima" target="_blank" rel="noreferrer">打开本机工作台 ↗</a>`)
+    return
+  }
+  if(dialog.open) close()
+  pickerProject=p.id
+  pickerRequest=uid()
+  const current=pickerRequest
+  pickerQuery=val('query')||searchTerm||p.name
+  pickerWindow=window.open(yanxuLocal+'/#ima-picker','_blank','popup,width=1000,height=820')
+  if(!pickerWindow) return popup('允许浏览器打开本机窗口',pickerHelp())
+  clearTimeout(pickerTimer)
+  pickerTimer=setTimeout(()=>{
+    if(current===pickerRequest&&!dialog.open) popup('等待本机服务',pickerHelp())
+  },5500)
+}
+window.addEventListener('message',event=>{
+  const message=event.data
+  if(!message||typeof message!=='object')return
+  if(pickingForPages&&event.origin===yanxuPublic&&event.source===window.opener&&message.type==='yanxu-picker-received'&&message.request===pickerRequest){
+    toast('已加入网页版文献库')
+    return
+  }
+  if(pickingForPages&&event.origin===yanxuPublic&&event.source===window.opener&&message.type==='yanxu-picker-query'&&typeof message.query==='string'&&!pickerRequest){
+    pickerRequest=message.request
+    searchTerm=message.query.slice(0,300)
+    if($('#query'))$('#query').value=searchTerm
+    return
+  }
+  if(!pagesOrigin||event.origin!==yanxuLocal||event.source!==pickerWindow||!pickerRequest||pickerProject!==p.id) return
+  if(message.type==='yanxu-picker-ready'){
+    clearTimeout(pickerTimer)
+    event.source.postMessage({type:'yanxu-picker-query',query:pickerQuery,request:pickerRequest},yanxuLocal)
+  }else if(message.type==='yanxu-picker-result'&&message.request===pickerRequest&&typeof message.title==='string'&&message.title.trim()){
+    const item={title:message.title.slice(0,1000),note:typeof message.note==='string'?message.note.slice(0,1600):'',src:'ima'}
+    if(!p.refs.some(ref=>sameRef(ref,item))){
+      p.refs.push(item)
+      queueSave()
+      if(where===0||where===7) show(where,true)
+      toast('已从 ima 收录文献')
+    }
+    event.source.postMessage({type:'yanxu-picker-received',request:pickerRequest},yanxuLocal)
+  }
+})
+function sendToPages(i){
+  if(!pickingForPages||!pickerRequest||window.opener?.closed||results[i]?.src!=='ima')throw Error('请从研序网页版重新打开检索窗口')
+  const {title,note}=results[i]
+  window.opener.postMessage({type:'yanxu-picker-result',title,note,request:pickerRequest},yanxuPublic)
+  toast('正在发送所选文献…')
 }
 
 const pages=[topicsPage,cleanPage,writePage,analysisPage,()=>title(4,btn('figure','图表设置','sliders-horizontal')+btn('png','导出 PNG','download','primary'))+(p.data?chartCard(true)+(p.figure?right(btn('graphToggle',p.insertGraph?'从论文移除':'附到论文','file-pen')+btn('to5','排版预览','book-open')):''):fileCard()),formatPage,reviewPage,libraryPage,dataPage,
@@ -1732,11 +1928,12 @@ async function act(action){
     return activate(record.doc,record.rev,record.doc.data?3:0)
   }
   if(/^kb\d/.test(action)){
-    kbSelected=bases[i].knowledge_base_id||bases[i].id
-    if(!kbSelected) throw Error('请在设置中指定知识库 ID')
+    kbSelected=bases[i].id
+    kbName=bases[i].name
     close()
-    return search(searchTerm)
+    return search(searchTerm||val('query')||p.name)
   }
+  if(/^sendIma\d/.test(action)) return sendToPages(i)
   if(/^ref\d/.test(action)) return keepRef(results[i])
   if(/^cite\d/.test(action)){
     p.body+='['+(i+1)+']'
@@ -1802,15 +1999,36 @@ async function act(action){
     }
     case 'sample':return activate(project('环境监管与企业绿色创新',true))
     case 'config':return configDialog()
+    case 'imaSetup':return localImaSetup()
+    case 'imaWindow':return openImaPicker()
+    case 'imaBases':return listBases()
+    case 'moreBases':return listBases(true)
+    case 'moreIma':return moreIma()
+    case 'connectIma':return connectIma()
+    case 'disconnectIma':return disconnectIma()
+    case 'testDeep':{
+      const label=$('#deepStatus')
+      label.textContent='正在验证…'
+      try{
+        const key=val('deepkey')
+        const result=await api('check',{which:'deep',...(key?{DEEPSEEK_API_KEY:key}:{})})
+        label.textContent='验证通过，可访问 '+result.count+' 个模型'
+        label.style.color='var(--green)'
+      }catch(err){
+        label.textContent=err.message
+        label.style.color='#ae3e4e'
+      }
+      return
+    }
     case 'saveConfig':case 'clearConfig':{
-      const values={IMA_KB_ID:val('kbId')}
+      const values={}
       const clear=action==='clearConfig'
-      if(clear) values.IMA_KB_ID=''
+      if(clear||val('imaid')||val('imakey')) values.IMA_KB_ID=''
       for(const [key,id] of Object.entries({DEEPSEEK_API_KEY:'deepkey',IMA_OPENAPI_CLIENTID:'imaid',IMA_OPENAPI_APIKEY:'imakey'})){
         if(clear||val(id)) values[key]=clear?'':val(id)
       }
       config=await api('config',values)
-      kbSelected=''
+      clearImaView()
       if(!config.deep) p.model=modelNames[0]
       close()
       queueSave()
@@ -1928,7 +2146,12 @@ $('#prompt').onkeydown=e=>{
 document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&!dialog.open) document.body.className=''
 })
-boot().catch(e=>{console.error(e);toast(e.message)})
+window.addEventListener('hashchange',()=>{
+  if(p && location.hash==='#ima' && hosted) initImaPage()
+})
+boot().then(()=>{
+  if(p) initImaPage()
+}).catch(e=>{console.error(e);toast(e.message)})
 </script>
 <!--
 chart.js.license
